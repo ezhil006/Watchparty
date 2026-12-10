@@ -1,0 +1,15 @@
+{
+  "name": "watchparty-local",
+  "version": "2.0.0",
+  "description": "Offline-first synchronized watch-party PWA with WebSocket clock sync and chunked SHA-256 verification",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
