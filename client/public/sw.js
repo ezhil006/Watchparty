@@ -2,7 +2,7 @@
 // cache-first for hashed Vite /assets/* and static PWA shell files.
 // Explicitly excludes WebSocket traffic, /health, and blob: video URLs.
 
-const CACHE_NAME = "watchparty-vite-shell-v10";
+const CACHE_NAME = "watchparty-vite-shell-v12";
 const APP_SHELL = [
   "/",
   "/index.html",

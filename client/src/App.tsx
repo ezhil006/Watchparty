@@ -128,7 +128,7 @@ function WatchPartyDashboard({
 
       {!wp.session ? (
         <>
-          <main className="px-5 pt-6 pb-28 md:px-8 md:pt-10">
+          <main className="relative z-10 px-5 pt-6 pb-28 md:px-8 md:pt-10">
             {activeTab === "home" && (
               <HomeTab
                 firstName={firstName}
@@ -168,7 +168,7 @@ function WatchPartyDashboard({
           <BottomNavDock activeTab={activeTab} onSelectTab={setActiveTab} />
         </>
       ) : (
-        <main id="room" className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-5 md:px-8 md:py-7">
+        <main id="room" className="relative z-10 mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-5 md:px-8 md:py-7">
           {/* Active Room Top Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <button

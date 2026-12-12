@@ -39,7 +39,7 @@ export function LoginPage({
   };
 
   return (
-    <main className="relative flex min-h-screen w-full items-center justify-center overflow-hidden px-4 py-12 text-zinc-100 selection:bg-white/20">
+    <main className="relative isolate flex min-h-screen w-full items-center justify-center overflow-hidden px-4 py-12 text-zinc-100 selection:bg-white/20">
       <AmbientParticleSphere />
       {/* Subtle ambient light orbs behind the frosted glass card */}
       <div

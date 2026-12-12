@@ -38,8 +38,8 @@ function createParticles(count: number): SphereParticle[] {
       x,
       y,
       z,
-      size: 0.65 + Math.random() * 1.15,
-      baseAlpha: 0.35 + Math.random() * 0.55,
+      size: 1.0 + Math.random() * 1.4,
+      baseAlpha: 0.45 + Math.random() * 0.55,
       rgb: `${r},${g},${b}`,
     });
   }
@@ -105,7 +105,7 @@ export default function AmbientParticleSphere() {
       const sinX = Math.sin(angleX);
       const cosY = Math.cos(angleY);
       const sinY = Math.sin(angleY);
-      const sphereRadiusPx = Math.min(width, height) * 0.28;
+      const sphereRadiusPx = Math.min(width, height) * 0.4;
 
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
@@ -119,7 +119,7 @@ export default function AmbientParticleSphere() {
         const scale = FOV / (FOV - z2);
         const px = cx + x2 * sphereRadiusPx * scale;
         const py = cy + y1 * sphereRadiusPx * scale;
-        const radius = Math.max(0.55, p.size * scale * 0.85);
+        const radius = Math.max(0.7, p.size * scale * 0.9);
 
         // Depth-attenuated opacity (far particles dimmer, near particles brighter)
         const depthNorm = Math.min(1, Math.max(0, (z2 + 1.16) / 2.32));
@@ -164,7 +164,7 @@ export default function AmbientParticleSphere() {
       ref={canvasRef}
       id="ambient-particle-sphere"
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 -z-10 h-full w-full"
+      className="pointer-events-none fixed inset-0 z-0 h-full w-full"
     />
   );
 }
