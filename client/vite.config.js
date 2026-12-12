@@ -14,6 +14,11 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/health": "http://localhost:3000",
+      "/ws": {
+        target: "http://localhost:3000",
+        ws: true,
+        changeOrigin: true,
+      },
     },
   },
 });

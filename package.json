@@ -4,6 +4,8 @@
   "description": "Offline-first synchronized watch-party PWA with Node.js WebSockets and React + Vite client",
   "main": "server.js",
   "scripts": {
+    "dev": "node -e \"const { spawn } = require('child_process'); const s = spawn(process.execPath, ['server.js'], { stdio: 'inherit' }); const c = spawn('npm run dev --prefix client', { stdio: 'inherit', shell: true }); const stop = () => { s.kill(); c.kill(); process.exit(); }; process.on('SIGINT', stop); process.on('SIGTERM', stop);\"",
+    "dev:client": "npm run dev --prefix client",
     "build": "npm install --prefix client && npm run build --prefix client",
     "start": "node server.js"
   },

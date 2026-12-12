@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
+import AmbientParticleSphere from "@/components/AmbientParticleSphere";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -38,7 +39,8 @@ export function LoginPage({
   };
 
   return (
-    <main className="relative flex min-h-screen w-full items-center justify-center overflow-hidden bg-zinc-950 px-4 py-12 text-zinc-100 selection:bg-white/20">
+    <main className="relative flex min-h-screen w-full items-center justify-center overflow-hidden px-4 py-12 text-zinc-100 selection:bg-white/20">
+      <AmbientParticleSphere />
       {/* Subtle ambient light orbs behind the frosted glass card */}
       <div
         aria-hidden="true"

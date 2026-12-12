@@ -296,7 +296,7 @@ export function useWatchParty(videoRef: React.RefObject<HTMLVideoElement | null>
       return;
     }
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}`);
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
     wsRef.current = ws;
 
     ws.onopen = () => {

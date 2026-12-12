@@ -6,7 +6,7 @@ import {
   signInWithPopup,
 } from "firebase/auth";
 import { ArrowLeft, Check, Copy, Maximize2, Pause, Play, RotateCcw, RotateCw, Upload } from "lucide-react";
-import AmbientShaderBg from "@/components/AmbientShaderBg";
+import AmbientParticleSphere from "@/components/AmbientParticleSphere";
 import BottomNavDock, { type DashboardTab } from "@/components/BottomNavDock";
 import LoginPage from "@/components/LoginPage";
 import TopHeader from "@/components/TopHeader";
@@ -115,7 +115,7 @@ function WatchPartyDashboard({
 
   return (
     <div className="relative min-h-dvh">
-      <AmbientShaderBg />
+      {!wp.session && <AmbientParticleSphere />}
 
       <TopHeader
         user={user}
