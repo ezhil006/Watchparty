@@ -1,9 +1,10 @@
 {
-  "name": "watchparty-local",
-  "version": "2.0.0",
-  "description": "Offline-first synchronized watch-party PWA with WebSocket clock sync and chunked SHA-256 verification",
+  "name": "watchparty",
+  "version": "1.0.0",
+  "description": "Offline-first synchronized watch-party PWA with Node.js WebSockets and React + Vite client",
   "main": "server.js",
   "scripts": {
+    "build": "npm install --prefix client && npm run build --prefix client",
     "start": "node server.js"
   },
   "engines": {

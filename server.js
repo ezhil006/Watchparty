@@ -28,17 +28,18 @@ const MAX_LEAD_TIME_MS = 2000;
 const rooms = new Map(); // code -> room
 const failedJoinAttempts = new Map(); // ip -> number[] timestamps
 
-const STATIC_ROUTES = new Map([
-  ["/", { file: "index.html", type: "text/html; charset=utf-8", noCache: true }],
-  ["/index.html", { file: "index.html", type: "text/html; charset=utf-8", noCache: true }],
-  ["/styles.css", { file: "styles.css", type: "text/css; charset=utf-8" }],
-  ["/app.js", { file: "app.js", type: "application/javascript; charset=utf-8" }],
-  ["/hash-worker.js", { file: "hash-worker.js", type: "application/javascript; charset=utf-8" }],
-  ["/manifest.json", { file: "manifest.json", type: "application/manifest+json; charset=utf-8" }],
-  ["/sw.js", { file: "sw.js", type: "application/javascript; charset=utf-8", noCache: true }],
-  ["/icon.svg", { file: "icon.svg", type: "image/svg+xml" }],
-  ["/icon-192.png", { file: "icon-192.png", type: "image/png" }],
-  ["/icon-512.png", { file: "icon-512.png", type: "image/png" }],
+const DIST_DIR = path.join(__dirname, "client", "dist");
+
+const MIME_TYPES = new Map([
+  [".html", "text/html; charset=utf-8"],
+  [".js", "application/javascript; charset=utf-8"],
+  [".mjs", "application/javascript; charset=utf-8"],
+  [".css", "text/css; charset=utf-8"],
+  [".json", "application/json; charset=utf-8"],
+  [".svg", "image/svg+xml"],
+  [".png", "image/png"],
+  [".ico", "image/x-icon"],
+  [".woff2", "font/woff2"],
 ]);
 
 function newToken() {
@@ -576,18 +577,30 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === "GET" || req.method === "HEAD") {
-    const route = STATIC_ROUTES.get(url.pathname);
-    if (route) {
-      const filePath = path.join(__dirname, route.file);
+    const reqPath = url.pathname === "/" ? "/index.html" : url.pathname;
+    const filePath = path.resolve(DIST_DIR, "." + reqPath);
+    if (filePath.startsWith(DIST_DIR + path.sep)) {
       return fs.stat(filePath, (err, stat) => {
         if (err || !stat.isFile()) {
-          res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-          return res.end("Not found");
+          res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: "Not found" }));
         }
+        const ext = path.extname(filePath).toLowerCase();
+        const contentType =
+          reqPath === "/manifest.json"
+            ? "application/manifest+json; charset=utf-8"
+            : MIME_TYPES.get(ext) || "application/octet-stream";
+        const isNoCache = reqPath === "/index.html" || reqPath === "/sw.js";
+        const cacheControl = isNoCache
+          ? "no-cache"
+          : reqPath.startsWith("/assets/")
+            ? "public, max-age=31536000, immutable"
+            : "public, max-age=3600";
+
         res.writeHead(200, {
-          "Content-Type": route.type,
+          "Content-Type": contentType,
           "Content-Length": stat.size,
-          "Cache-Control": route.noCache ? "no-cache" : "public, max-age=3600",
+          "Cache-Control": cacheControl,
         });
         if (req.method === "HEAD") return res.end();
         return fs.createReadStream(filePath).pipe(res);
