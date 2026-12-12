@@ -1,7 +1,14 @@
 import { initializeApp } from "firebase/app";
-import { getAuth, GoogleAuthProvider, OAuthProvider } from "firebase/auth";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  OAuthProvider,
+  signOut,
+  updateProfile,
+  type User,
+} from "firebase/auth";
 
-// Your web app's Firebase configuration (reads from .env via Vite)
+// Your web app's Firebase configuration (reads from .env via Vite, with watchparty-1f7d1 fallbacks)
 const firebaseConfig = {
   apiKey:
     import.meta.env.VITE_FIREBASE_API_KEY ||
@@ -29,6 +36,43 @@ export const auth = getAuth(app);
 
 export const googleProvider = new GoogleAuthProvider();
 export const appleProvider = new OAuthProvider("apple.com");
+
+export interface AppUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string | null;
+  provider: "Google" | "Apple" | "Email";
+}
+
+export function mapFirebaseUser(fbUser: User): AppUser {
+  const providerId = fbUser.providerData[0]?.providerId || "password";
+  const provider: AppUser["provider"] =
+    providerId === "google.com"
+      ? "Google"
+      : providerId === "apple.com"
+        ? "Apple"
+        : "Email";
+  const email = fbUser.email || "user@watchparty.local";
+  const fallbackName = email.split("@")[0] || "Viewer";
+  return {
+    uid: fbUser.uid,
+    email,
+    displayName: fbUser.displayName?.trim() || fallbackName,
+    photoURL: fbUser.photoURL || null,
+    provider,
+  };
+}
+
+export async function updateUserDisplayName(displayName: string): Promise<void> {
+  if (auth.currentUser) {
+    await updateProfile(auth.currentUser, { displayName });
+  }
+}
+
+export async function logout(): Promise<void> {
+  await signOut(auth);
+}
 
 export function isFirebaseConfigured() {
   return (
