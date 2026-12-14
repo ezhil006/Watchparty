@@ -102,10 +102,16 @@ function generateInviteToken(): string {
   return Array.from(bytes, b => alphabet[b % alphabet.length]).join("");
 }
 
-export async function createInviteLink(user: AppUser): Promise<{ token: string; url: string }> {
+export function createInviteLink(
+  user: AppUser,
+  onSyncWarning?: (message: string) => void
+): { token: string; url: string } {
   const token = generateInviteToken();
   const now = Date.now();
-  await setDoc(doc(db, "invites", token), {
+  const inviteUrl = `${window.location.origin}/?invite=${token}`;
+
+  // Fire-and-forget write: Firestore persistent local cache + auto long-polling complete sync asynchronously.
+  void setDoc(doc(db, "invites", token), {
     token,
     creatorUid: user.uid,
     creatorName: user.displayName,
@@ -113,10 +119,23 @@ export async function createInviteLink(user: AppUser): Promise<{ token: string; 
     status: "pending",
     createdAt: serverTimestamp(),
     expiresAt: Timestamp.fromMillis(now + INVITE_TTL_MS),
+  }).catch((err: any) => {
+    const code = String(err?.code || "");
+    console.warn("[Watchparty] Invite background Firestore sync warning:", code || err);
+    if (code === "permission-denied") {
+      onSyncWarning?.(
+        "Invite link shown below, but Firestore rejected the write (permission-denied). Publish firestore.rules in Firebase Console → Firestore Database → Rules."
+      );
+    } else if (code === "not-found") {
+      onSyncWarning?.(
+        "Invite link shown below, but Cloud Firestore database was not found for watchparty-1f7d1."
+      );
+    }
   });
+
   return {
     token,
-    url: `${window.location.origin}/?invite=${token}`,
+    url: inviteUrl,
   };
 }
 

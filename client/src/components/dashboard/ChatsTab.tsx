@@ -70,6 +70,7 @@ export default function ChatsTab({
   const [search, setSearch] = useState("");
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [generatedInviteUrl, setGeneratedInviteUrl] = useState<string | null>(null);
+  const [inviteCreateError, setInviteCreateError] = useState<string | null>(null);
   const [toast, setToast] = useState("");
 
   const [resolvingInvite, setResolvingInvite] = useState(false);
@@ -77,9 +78,43 @@ export default function ChatsTab({
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [actingInvite, setActingInvite] = useState(false);
 
+  const [copiedBannerLink, setCopiedBannerLink] = useState(false);
+
+  const canWebShare =
+    typeof navigator !== "undefined" && typeof navigator.share === "function";
+
   const showToast = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(prev => (prev === msg ? "" : prev)), 2800);
+  };
+
+  const copyInviteUrlToClipboard = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedBannerLink(true);
+      showToast("Invite link copied to clipboard (valid 24h)!");
+      window.setTimeout(() => setCopiedBannerLink(false), 2000);
+      return true;
+    } catch {
+      showToast("Clipboard blocked — copy the invite URL below.");
+      return false;
+    }
+  };
+
+  const shareInviteUrl = async (url: string) => {
+    if (!canWebShare) return;
+    try {
+      await navigator.share({
+        title: "Watchparty Chat Invite",
+        text: `${user.displayName} invited you to chat & watch together on Watchparty.`,
+        url,
+      });
+      showToast("Invite link shared!");
+    } catch (shareErr: any) {
+      if (shareErr?.name !== "AbortError") {
+        await copyInviteUrlToClipboard(url);
+      }
+    }
   };
 
   useEffect(() => {
@@ -144,39 +179,16 @@ export default function ChatsTab({
   }, [connections, search]);
 
   const handleInviteFriend = async () => {
-    if (!isOnline) {
-      showToast("Connect to the internet to generate an invite link.");
-      return;
-    }
+    setInviteCreateError(null);
     setCreatingInvite(true);
     try {
-      const { url } = await createInviteLink(user);
+      const { url } = createInviteLink(user, syncWarning => {
+        setInviteCreateError(syncWarning);
+      });
       setGeneratedInviteUrl(url);
+      setCopiedBannerLink(false);
 
-      if (navigator.share) {
-        try {
-          await navigator.share({
-            title: "Watchparty Chat Invite",
-            text: `${user.displayName} invited you to chat & watch together on Watchparty.`,
-            url,
-          });
-          showToast("Invite link shared!");
-          return;
-        } catch (shareErr: any) {
-          if (shareErr?.name === "AbortError") {
-            return;
-          }
-        }
-      }
-
-      try {
-        await navigator.clipboard.writeText(url);
-        showToast("Invite link copied to clipboard (valid 24h)!");
-      } catch {
-        showToast("Invite link generated below.");
-      }
-    } catch (err: any) {
-      showToast(err?.message || "Failed to generate invite link.");
+      await copyInviteUrlToClipboard(url);
     } finally {
       setCreatingInvite(false);
     }
@@ -274,31 +286,45 @@ export default function ChatsTab({
 
       {/* Shareable Invite Banner when generated */}
       {generatedInviteUrl && (
-        <div className="flex flex-col gap-2 rounded-xl border border-cyan-glow/30 bg-cyan-glow/[0.07] p-3.5 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-cyan-glow">
-              Single-Use Invite Link Ready (24h TTL)
-            </p>
-            <p className="truncate font-mono text-[11px] text-label-slate">
+        <div className="flex flex-col gap-3 rounded-xl border border-white/[0.14] bg-white/[0.06] p-4 shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <p className="text-xs font-semibold text-cyan-glow">
+                Single-Use Invite Link Ready (24h TTL)
+              </p>
+              {!isOnline && (
+                <span className="rounded-full border border-warning/35 bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
+                  Queued offline
+                </span>
+              )}
+            </div>
+            <p className="mt-1 select-all break-all rounded-lg border border-white/[0.08] bg-obsidian-base/60 px-2.5 py-1.5 font-mono text-[11px] text-heading-ink">
               {generatedInviteUrl}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(generatedInviteUrl);
-                  showToast("Invite link copied!");
-                } catch {
-                  showToast("Copy failed — copy URL manually.");
-                }
-              }}
-              className="flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.08] px-3 text-xs font-medium text-heading-ink hover:bg-white/[0.15]"
+              onClick={() => void copyInviteUrlToClipboard(generatedInviteUrl)}
+              className="flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.08] px-3 text-xs font-medium text-heading-ink transition hover:border-cyan-glow/40 hover:bg-white/[0.15]"
             >
-              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Copy</span>
+              {copiedBannerLink ? (
+                <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{copiedBannerLink ? "Copied" : "Copy Link"}</span>
             </button>
+            {canWebShare && (
+              <button
+                type="button"
+                onClick={() => void shareInviteUrl(generatedInviteUrl)}
+                className="flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-light-primary px-3 text-xs font-semibold text-white transition hover:bg-indigo-glow"
+              >
+                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Share</span>
+              </button>
+            )}
             <button
               type="button"
               aria-label="Dismiss invite link banner"
@@ -308,6 +334,23 @@ export default function ChatsTab({
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
+        </div>
+      )}
+
+      {inviteCreateError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-dark-error/45 bg-dark-error/10 px-3.5 py-2.5 text-xs text-dark-error"
+        >
+          <p className="leading-relaxed">{inviteCreateError}</p>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setInviteCreateError(null)}
+            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-dark-error/15"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
 
@@ -360,10 +403,16 @@ export default function ChatsTab({
                 type="button"
                 onClick={handleInviteFriend}
                 disabled={creatingInvite}
-                className="mt-4 flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] px-4 py-2 text-xs font-medium text-heading-ink transition hover:border-indigo-glow/50 hover:bg-white/[0.14]"
+                className="mt-4 flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] px-4 py-2 text-xs font-medium text-heading-ink transition hover:border-indigo-glow/50 hover:bg-white/[0.14] disabled:opacity-60"
               >
-                <Share2 className="h-3.5 w-3.5 text-cyan-glow" aria-hidden="true" />
-                <span>Create First Invite Link</span>
+                {creatingInvite ? (
+                  <DancingSpinner size="sm" />
+                ) : (
+                  <>
+                    <Share2 className="h-3.5 w-3.5 text-cyan-glow" aria-hidden="true" />
+                    <span>Create First Invite Link</span>
+                  </>
+                )}
               </button>
             )}
           </div>
