@@ -3,6 +3,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromCache,
   increment,
@@ -102,16 +103,39 @@ function generateInviteToken(): string {
   return Array.from(bytes, b => alphabet[b % alphabet.length]).join("");
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => window.setTimeout(resolve, ms));
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  let timerId: number | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = window.setTimeout(() => reject(new Error(timeoutMessage)), ms);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timerId !== undefined) window.clearTimeout(timerId);
+  }
+}
+
+export interface CreatedInviteResult {
+  token: string;
+  url: string;
+  inviteUrl: string;
+  syncPromise: Promise<void>;
+}
+
 export function createInviteLink(
   user: AppUser,
   onSyncWarning?: (message: string) => void
-): { token: string; url: string } {
+): CreatedInviteResult {
   const token = generateInviteToken();
   const now = Date.now();
   const inviteUrl = `${window.location.origin}/?invite=${token}`;
 
   // Fire-and-forget write: Firestore persistent local cache + auto long-polling complete sync asynchronously.
-  void setDoc(doc(db, "invites", token), {
+  const syncPromise = setDoc(doc(db, "invites", token), {
     token,
     creatorUid: user.uid,
     creatorName: user.displayName,
@@ -119,7 +143,9 @@ export function createInviteLink(
     status: "pending",
     createdAt: serverTimestamp(),
     expiresAt: Timestamp.fromMillis(now + INVITE_TTL_MS),
-  }).catch((err: any) => {
+  });
+
+  syncPromise.catch((err: any) => {
     const code = String(err?.code || "");
     console.warn("[Watchparty] Invite background Firestore sync warning:", code || err);
     if (code === "permission-denied") {
@@ -136,11 +162,50 @@ export function createInviteLink(
   return {
     token,
     url: inviteUrl,
+    inviteUrl,
+    syncPromise,
   };
 }
 
+export async function fetchInviteByToken(token: string) {
+  const ref = doc(db, "invites", token);
+
+  const readOnceFromServer = async () => {
+    try {
+      return await withTimeout(
+        getDocFromServer(ref),
+        8000,
+        "Timed out reaching Firestore to verify invite. Check your connection and try again."
+      );
+    } catch (err: any) {
+      const code = String(err?.code || "");
+      if (code === "permission-denied") {
+        throw new Error(
+          "Permission denied reading invite. Verify firestore.rules are published in Firebase Console."
+        );
+      }
+      if (code === "unavailable" || code === "failed-precondition") {
+        return await withTimeout(
+          getDoc(ref),
+          8000,
+          "Unable to reach Firestore server. Check your internet connection and try again."
+        );
+      }
+      throw err;
+    }
+  };
+
+  let snap = await readOnceFromServer();
+  if (!snap.exists()) {
+    // Sender's background write may still be in flight; wait 1500ms and retry once from server.
+    await delay(1500);
+    snap = await readOnceFromServer();
+  }
+  return snap;
+}
+
 export async function resolveInviteToken(token: string, currentUid: string): Promise<InviteResolution> {
-  const snap = await getDoc(doc(db, "invites", token));
+  const snap = await fetchInviteByToken(token);
   if (!snap.exists()) return { state: "not_found" };
 
   const raw = snap.data();
@@ -192,28 +257,35 @@ export async function resolveInviteToken(token: string, currentUid: string): Pro
   }
 
   // Also check if users are already connected from an earlier invite
-  const existingConn = await getDoc(doc(db, "users", currentUid, "connections", invite.creatorUid));
-  if (existingConn.exists()) {
-    return {
-      state: "already_connected",
-      invite,
-      peerUid: invite.creatorUid,
-      chatId: getChatId(currentUid, invite.creatorUid),
-    };
+  try {
+    const existingConn = await withTimeout(
+      getDoc(doc(db, "users", currentUid, "connections", invite.creatorUid)),
+      5000,
+      "Connection check timed out"
+    );
+    if (existingConn.exists()) {
+      return {
+        state: "already_connected",
+        invite,
+        peerUid: invite.creatorUid,
+        chatId: getChatId(currentUid, invite.creatorUid),
+      };
+    }
+  } catch {
+    // Proceed with pending invite state if cache/server check fails transiently
   }
 
   return { state: "valid", invite };
 }
 
-export async function acceptInvite(invite: InviteDoc, currentUser: AppUser): Promise<ConnectionDoc> {
+export async function acceptInvite(
+  invite: InviteDoc,
+  currentUser: AppUser,
+  onChatOpened?: (chatId: string, connection: ConnectionDoc) => void
+): Promise<ConnectionDoc> {
   const now = Date.now();
   const chatId = getChatId(currentUser.uid, invite.creatorUid);
   const batch = writeBatch(db);
-
-  batch.update(doc(db, "invites", invite.token), {
-    status: "accepted",
-    acceptedByUid: currentUser.uid,
-  });
 
   batch.set(
     doc(db, "chats", chatId),
@@ -253,15 +325,30 @@ export async function acceptInvite(invite: InviteDoc, currentUser: AppUser): Pro
     merge: true,
   });
 
-  await batch.commit();
+  batch.update(doc(db, "invites", invite.token), {
+    status: "accepted",
+    acceptedByUid: currentUser.uid,
+  });
+
+  await withTimeout(
+    batch.commit(),
+    12000,
+    "Timed out saving connection to Firestore. Check your connection and try again."
+  );
+
+  onChatOpened?.(chatId, myConn);
   return myConn;
 }
 
 export async function declineInvite(token: string, currentUid: string): Promise<void> {
-  await updateDoc(doc(db, "invites", token), {
-    status: "declined",
-    declinedByUid: currentUid,
-  });
+  await withTimeout(
+    updateDoc(doc(db, "invites", token), {
+      status: "declined",
+      declinedByUid: currentUid,
+    }),
+    8000,
+    "Decline request timed out."
+  );
 }
 
 export function subscribeConnections(

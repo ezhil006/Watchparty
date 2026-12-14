@@ -70,6 +70,7 @@ export default function ChatsTab({
   const [search, setSearch] = useState("");
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [generatedInviteUrl, setGeneratedInviteUrl] = useState<string | null>(null);
+  const [inviteSyncStatus, setInviteSyncStatus] = useState<"syncing" | "synced" | "queued">("syncing");
   const [inviteCreateError, setInviteCreateError] = useState<string | null>(null);
   const [toast, setToast] = useState("");
 
@@ -182,13 +183,22 @@ export default function ChatsTab({
     setInviteCreateError(null);
     setCreatingInvite(true);
     try {
-      const { url } = createInviteLink(user, syncWarning => {
+      const { inviteUrl, syncPromise } = createInviteLink(user, syncWarning => {
         setInviteCreateError(syncWarning);
       });
-      setGeneratedInviteUrl(url);
+      setGeneratedInviteUrl(inviteUrl);
+      setInviteSyncStatus(isOnline ? "syncing" : "queued");
       setCopiedBannerLink(false);
 
-      await copyInviteUrlToClipboard(url);
+      syncPromise
+        .then(() => {
+          setInviteSyncStatus("synced");
+        })
+        .catch(() => {
+          setInviteSyncStatus("queued");
+        });
+
+      await copyInviteUrlToClipboard(inviteUrl);
     } finally {
       setCreatingInvite(false);
     }
@@ -199,10 +209,11 @@ export default function ChatsTab({
     setActingInvite(true);
     setInviteError(null);
     try {
-      const conn = await acceptInvite(inviteResolution.invite, user);
-      onConsumeInviteToken();
-      setInviteResolution(null);
-      onSelectPeer(conn.peerUid, conn);
+      await acceptInvite(inviteResolution.invite, user, (_chatId, conn) => {
+        onConsumeInviteToken();
+        setInviteResolution(null);
+        onSelectPeer(conn.peerUid, conn);
+      });
     } catch (err: any) {
       setInviteError(err?.message || "Failed to accept invite.");
     } finally {
@@ -288,13 +299,22 @@ export default function ChatsTab({
       {generatedInviteUrl && (
         <div className="flex flex-col gap-3 rounded-xl border border-white/[0.14] bg-white/[0.06] p-4 shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <p className="text-xs font-semibold text-cyan-glow">
                 Single-Use Invite Link Ready (24h TTL)
               </p>
-              {!isOnline && (
+              {inviteSyncStatus === "synced" ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-success/35 bg-success/15 px-2 py-0.5 text-[10px] font-medium text-success">
+                  <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                  <span>Synced to cloud — ready to share</span>
+                </span>
+              ) : inviteSyncStatus === "syncing" ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-indigo-glow/35 bg-indigo-glow/15 px-2 py-0.5 text-[10px] font-medium text-indigo-glow">
+                  <span>Syncing to cloud...</span>
+                </span>
+              ) : (
                 <span className="rounded-full border border-warning/35 bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
-                  Queued offline
+                  Queued offline — will sync when online
                 </span>
               )}
             </div>
@@ -568,7 +588,7 @@ export default function ChatsTab({
                   onClick={onConsumeInviteToken}
                   className="mt-5 min-h-[44px] w-full cursor-pointer rounded-xl bg-light-primary px-4 text-sm font-semibold text-white hover:bg-indigo-glow"
                 >
-                  Return to Chats
+                  Back to Chats
                 </button>
               </div>
             ) : (
@@ -580,7 +600,7 @@ export default function ChatsTab({
                       ? "Invite Declined"
                       : inviteResolution?.state === "already_used"
                         ? "Invite Already Used"
-                        : "Invite Link Not Found"}
+                        : "Invite link not found or expired"}
                 </h2>
                 <p className="mt-1.5 text-xs leading-relaxed text-label-slate">
                   {inviteResolution?.state === "self"
@@ -592,7 +612,7 @@ export default function ChatsTab({
                   onClick={onConsumeInviteToken}
                   className="mt-5 min-h-[44px] w-full cursor-pointer rounded-xl border border-white/15 bg-white/[0.08] px-4 text-sm font-medium text-heading-ink hover:bg-white/[0.15]"
                 >
-                  Return to Chats
+                  Back to Chats
                 </button>
               </div>
             )}
