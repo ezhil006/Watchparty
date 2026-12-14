@@ -1,0 +1,84 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isChatMember(chatId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/chats/$(chatId))
+        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+    }
+
+    // Single-use 24-hour friend invite links
+    match /invites/{token} {
+      allow read: if isSignedIn();
+
+      allow create: if isSignedIn()
+        && request.resource.data.creatorUid == request.auth.uid
+        && request.resource.data.status == 'pending';
+
+      allow update: if isSignedIn()
+        && resource.data.status == 'pending'
+        && resource.data.creatorUid != request.auth.uid
+        && (
+          (request.resource.data.status == 'accepted'
+            && request.resource.data.acceptedByUid == request.auth.uid)
+          ||
+          (request.resource.data.status == 'declined'
+            && request.resource.data.declinedByUid == request.auth.uid)
+        );
+
+      allow delete: if isSignedIn()
+        && resource.data.creatorUid == request.auth.uid;
+    }
+
+    // Per-user remembered 1-on-1 connection summaries
+    match /users/{uid}/connections/{peerUid} {
+      allow read: if isSignedIn() && request.auth.uid == uid;
+
+      allow create, update: if isSignedIn()
+        && (request.auth.uid == uid || request.auth.uid == peerUid)
+        && request.resource.data.peerUid == peerUid;
+
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Deterministic 1-on-1 chat parent documents & message subcollections
+    match /chats/{chatId} {
+      allow read: if isSignedIn()
+        && request.auth.uid in resource.data.participants;
+
+      allow create: if isSignedIn()
+        && request.auth.uid in request.resource.data.participants
+        && request.resource.data.participants.size() == 2;
+
+      allow update: if isSignedIn()
+        && request.auth.uid in resource.data.participants
+        && request.resource.data.participants == resource.data.participants;
+
+      match /messages/{msgId} {
+        allow read: if isChatMember(chatId);
+
+        allow create: if isChatMember(chatId)
+          && request.resource.data.senderUid == request.auth.uid;
+
+        allow update: if isChatMember(chatId)
+          && (
+            // Sender can unsend their own message
+            (resource.data.senderUid == request.auth.uid
+              && request.resource.data.deleted == true)
+            ||
+            // Recipient can mark incoming message as read
+            (resource.data.senderUid != request.auth.uid
+              && request.resource.data.status == 'read')
+            ||
+            // Either participant can toggle their own reaction
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
+          );
+      }
+    }
+  } 
+}

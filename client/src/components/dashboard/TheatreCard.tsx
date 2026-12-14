@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, Film, Sparkles } from "lucide-react";
+import { DancingSpinner } from "@/components/ui/DancingSpinner";
 
 interface TheatreCardProps {
   initialJoinCode?: string;
+  isConnecting?: boolean;
   errorMessage?: string;
   onClearError?: () => void;
   onCreateRoom: () => void;
@@ -11,6 +13,7 @@ interface TheatreCardProps {
 
 export default function TheatreCard({
   initialJoinCode = "",
+  isConnecting = false,
   errorMessage,
   onClearError,
   onCreateRoom,
@@ -117,8 +120,9 @@ export default function TheatreCard({
               <button
                 id="createBtn"
                 type="button"
+                disabled={isConnecting}
                 onClick={onCreateRoom}
-                className="min-h-[44px] w-full cursor-pointer rounded-xl bg-light-primary px-4 py-2.5 text-sm font-medium text-heading-ink shadow-[0_4px_20px_rgba(70,72,212,0.35)] transition hover:bg-indigo-glow active:translate-y-px"
+                className="min-h-[44px] w-full cursor-pointer rounded-xl bg-light-primary px-4 py-2.5 text-sm font-medium text-heading-ink shadow-[0_4px_20px_rgba(70,72,212,0.35)] transition hover:bg-indigo-glow active:translate-y-px disabled:opacity-50"
               >
                 Start New Party
               </button>
@@ -161,7 +165,8 @@ export default function TheatreCard({
                 <button
                   id="joinBtn"
                   type="submit"
-                  className="min-h-[44px] shrink-0 cursor-pointer rounded-xl border border-white/15 bg-white/[0.08] px-4 py-2 text-sm font-medium text-heading-ink transition hover:border-white/25 hover:bg-white/[0.14] active:translate-y-px"
+                  disabled={isConnecting}
+                  className="min-h-[44px] shrink-0 cursor-pointer rounded-xl border border-white/15 bg-white/[0.08] px-4 py-2 text-sm font-medium text-heading-ink transition hover:border-white/25 hover:bg-white/[0.14] active:translate-y-px disabled:opacity-50"
                 >
                   <span className="md:hidden">Join</span>
                   <span className="hidden md:inline">Join Room</span>
@@ -169,6 +174,12 @@ export default function TheatreCard({
               </div>
             </form>
           </div>
+
+          {isConnecting && (
+            <div className="mt-4 flex justify-center">
+              <DancingSpinner size="md" label="Connecting to theatre..." />
+            </div>
+          )}
 
           {errorMessage && (
             <p

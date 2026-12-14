@@ -1,4 +1,5 @@
 import { Play } from "lucide-react";
+import { DancingSpinner } from "@/components/ui/DancingSpinner";
 import type { AppUser } from "@/lib/firebase";
 
 interface TopHeaderProps {
@@ -34,12 +35,6 @@ export default function TopHeader({
       ? "bg-warning"
       : "bg-success";
 
-  const rttLabel = !wsConnected
-    ? "Offline"
-    : !clockSynced
-      ? "Syncing..."
-      : `${rttMs} ms`;
-
   return (
     <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-obsidian-base/60 pt-[env(safe-area-inset-top)] backdrop-blur-xl">
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-5 md:px-8">
@@ -61,7 +56,13 @@ export default function TopHeader({
             <span id="connDot" className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
             <span className="hidden text-label-slate/80 md:inline">WebSocket</span>
             <span id="syncStats" className="font-mono font-medium text-heading-ink">
-              {rttLabel}
+              {!wsConnected ? (
+                "Offline"
+              ) : !clockSynced ? (
+                <DancingSpinner size="sm" label="Syncing" />
+              ) : (
+                `${rttMs} ms`
+              )}
             </span>
           </div>
 

@@ -70,6 +70,7 @@ export function useWatchParty(videoRef: React.RefObject<HTMLVideoElement | null>
   const [mediaLoaded, setMediaLoaded] = useState(false);
   const [myFileHash, setMyFileHash] = useState<string | null>(null);
   const [isHashing, setIsHashing] = useState(false);
+  const [isRoomPending, setIsRoomPending] = useState(false);
   const [hashPercent, setHashPercent] = useState(0);
   const [hashLabel, setHashLabel] = useState("Verifying SHA-256 fingerprint...");
   const [showProgress, setShowProgress] = useState(false);
@@ -278,6 +279,7 @@ export function useWatchParty(videoRef: React.RefObject<HTMLVideoElement | null>
       setMediaLoaded(false);
       setMyFileHash(null);
       setIsHashing(false);
+      setIsRoomPending(false);
       setShowProgress(false);
       setHashPercent(0);
       setFileName("No file selected");
@@ -367,6 +369,7 @@ export function useWatchParty(videoRef: React.RefObject<HTMLVideoElement | null>
           lastAppliedSeqRef.current = 0;
           setSession(nextSession);
           setRoomState(msg.state);
+          setIsRoomPending(false);
           setStatusMessage({
             text: msg.reconnected
               ? "Reconnected to room."
@@ -441,6 +444,7 @@ export function useWatchParty(videoRef: React.RefObject<HTMLVideoElement | null>
           return;
 
         case "error":
+          setIsRoomPending(false);
           setStatusMessage({ text: msg.message || "Server error.", isError: true });
           if (msg.code === "RECONNECT_EXPIRED" || msg.code === "ROOM_EXPIRED") {
             resetToLobby(msg.message);
@@ -526,6 +530,7 @@ export function useWatchParty(videoRef: React.RefObject<HTMLVideoElement | null>
   );
 
   const createRoom = useCallback(() => {
+    setIsRoomPending(true);
     setStatusMessage({ text: "", isError: false });
     dispatchOrQueue({ type: "create_room" });
   }, [dispatchOrQueue]);
@@ -537,6 +542,7 @@ export function useWatchParty(videoRef: React.RefObject<HTMLVideoElement | null>
         setStatusMessage({ text: "Enter a 6-character room code.", isError: true });
         return false;
       }
+      setIsRoomPending(true);
       setStatusMessage({ text: "", isError: false });
       dispatchOrQueue({ type: "join_room", code });
       return true;
@@ -725,6 +731,8 @@ export function useWatchParty(videoRef: React.RefObject<HTMLVideoElement | null>
     roomState,
     statusMessage,
     fileName,
+    isHashing,
+    isRoomPending,
     showProgress,
     hashLabel,
     hashPercent,

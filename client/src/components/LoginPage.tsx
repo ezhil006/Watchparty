@@ -2,14 +2,15 @@ import React, { useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import AmbientParticleSphere from "@/components/AmbientParticleSphere";
 import { Button } from "@/components/ui/button";
+import { DancingSpinner } from "@/components/ui/DancingSpinner";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 interface LoginPageProps {
   onEmailSignIn?: (email: string, password: string) => void | Promise<void>;
   onEmailSignUp?: (email: string, password: string) => void | Promise<void>;
-  onGoogleSignIn?: () => void;
-  onAppleSignIn?: () => void;
+  onGoogleSignIn?: () => void | Promise<void>;
+  onAppleSignIn?: () => void | Promise<void>;
   notice?: string;
 }
 
@@ -25,6 +26,18 @@ export function LoginPage({
   const [showPassword, setShowPassword] = useState(false);
   const [isSignUp, setIsSignUp] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [federatedPending, setFederatedPending] = useState<"google" | "apple" | null>(null);
+
+  const handleFederated = async (provider: "google" | "apple") => {
+    const fn = provider === "google" ? onGoogleSignIn : onAppleSignIn;
+    if (!fn) return;
+    setFederatedPending(provider);
+    try {
+      await fn();
+    } finally {
+      setFederatedPending(null);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -67,39 +80,53 @@ export function LoginPage({
           <Button
             type="button"
             variant="outline"
-            onClick={onGoogleSignIn}
+            disabled={isSubmitting || federatedPending !== null}
+            onClick={() => handleFederated("google")}
             className="h-10 w-full justify-center gap-2.5 rounded-lg border-white/15 bg-white/[0.05] text-sm font-medium text-zinc-100 hover:bg-white/[0.1] hover:text-white"
           >
-            <svg
-              aria-hidden="true"
-              className="h-4 w-4"
-              viewBox="0 0 24 24"
-            >
-              <path
-                fill="currentColor"
-                d="M21.35 11.1H12v2.98h5.35c-.23 1.38-1.57 4.05-5.35 4.05-3.22 0-5.85-2.67-5.85-5.96s2.63-5.96 5.85-5.96c1.83 0 3.06.78 3.76 1.45l2.56-2.47C16.68 3.65 14.55 2.7 12 2.7 6.86 2.7 2.7 6.86 2.7 12s4.16 9.3 9.3 9.3c5.37 0 8.93-3.77 8.93-9.09 0-.61-.07-1.08-.18-1.11Z"
-              />
-            </svg>
-            Continue with Google
+            {federatedPending === "google" ? (
+              <DancingSpinner size="sm" label="Connecting..." />
+            ) : (
+              <>
+                <svg
+                  aria-hidden="true"
+                  className="h-4 w-4"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    fill="currentColor"
+                    d="M21.35 11.1H12v2.98h5.35c-.23 1.38-1.57 4.05-5.35 4.05-3.22 0-5.85-2.67-5.85-5.96s2.63-5.96 5.85-5.96c1.83 0 3.06.78 3.76 1.45l2.56-2.47C16.68 3.65 14.55 2.7 12 2.7 6.86 2.7 2.7 6.86 2.7 12s4.16 9.3 9.3 9.3c5.37 0 8.93-3.77 8.93-9.09 0-.61-.07-1.08-.18-1.11Z"
+                  />
+                </svg>
+                Continue with Google
+              </>
+            )}
           </Button>
 
           <Button
             type="button"
             variant="outline"
-            onClick={onAppleSignIn}
+            disabled={isSubmitting || federatedPending !== null}
+            onClick={() => handleFederated("apple")}
             className="h-10 w-full justify-center gap-2.5 rounded-lg border-white/15 bg-white/[0.05] text-sm font-medium text-zinc-100 hover:bg-white/[0.1] hover:text-white"
           >
-            <svg
-              aria-hidden="true"
-              className="h-4 w-4"
-              viewBox="0 0 24 24"
-            >
-              <path
-                fill="currentColor"
-                d="M16.36 12.76c-.03-2.61 2.13-3.87 2.23-3.93-1.22-1.78-3.11-2.02-3.78-2.05-1.59-.16-3.13.95-3.94.95-.82 0-2.07-.93-3.41-.9-1.74.03-3.36 1.02-4.25 2.58-1.83 3.17-.47 7.86 1.3 10.43.87 1.26 1.9 2.67 3.26 2.62 1.31-.05 1.81-.84 3.39-.84 1.58 0 2.03.84 3.41.81 1.41-.02 2.3-1.27 3.16-2.54 1.01-1.47 1.42-2.9 1.44-2.97-.03-.01-2.78-1.07-2.81-4.16ZM13.78 5.1c.72-.88 1.21-2.1 1.08-3.32-1.04.04-2.31.69-3.05 1.57-.66.76-1.24 2.01-1.09 3.2 1.16.09 2.34-.58 3.06-1.45Z"
-              />
-            </svg>
-            Continue with Apple
+            {federatedPending === "apple" ? (
+              <DancingSpinner size="sm" label="Connecting..." />
+            ) : (
+              <>
+                <svg
+                  aria-hidden="true"
+                  className="h-4 w-4"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    fill="currentColor"
+                    d="M16.36 12.76c-.03-2.61 2.13-3.87 2.23-3.93-1.22-1.78-3.11-2.02-3.78-2.05-1.59-.16-3.13.95-3.94.95-.82 0-2.07-.93-3.41-.9-1.74.03-3.36 1.02-4.25 2.58-1.83 3.17-.47 7.86 1.3 10.43.87 1.26 1.9 2.67 3.26 2.62 1.31-.05 1.81-.84 3.39-.84 1.58 0 2.03.84 3.41.81 1.41-.02 2.3-1.27 3.16-2.54 1.01-1.47 1.42-2.9 1.44-2.97-.03-.01-2.78-1.07-2.81-4.16ZM13.78 5.1c.72-.88 1.21-2.1 1.08-3.32-1.04.04-2.31.69-3.05 1.57-.66.76-1.24 2.01-1.09 3.2 1.16.09 2.34-.58 3.06-1.45Z"
+                  />
+                </svg>
+                Continue with Apple
+              </>
+            )}
           </Button>
         </div>
 
@@ -181,16 +208,19 @@ export function LoginPage({
 
           <Button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || federatedPending !== null}
             className="mt-2 h-10 w-full rounded-lg bg-white text-sm font-medium text-zinc-950 shadow-sm transition-colors hover:bg-zinc-200"
           >
-            {isSubmitting
-              ? isSignUp
-                ? "Creating account..."
-                : "Signing in..."
-              : isSignUp
-                ? "Create account"
-                : "Sign in"}
+            {isSubmitting ? (
+              <DancingSpinner
+                size="sm"
+                className="[&_svg]:text-zinc-950"
+              />
+            ) : isSignUp ? (
+              "Create account"
+            ) : (
+              "Sign in"
+            )}
           </Button>
         </form>
 

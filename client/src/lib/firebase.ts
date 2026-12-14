@@ -7,6 +7,15 @@ import {
   updateProfile,
   type User,
 } from "firebase/auth";
+import {
+  clearIndexedDbPersistence,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  terminate,
+  type Firestore,
+} from "firebase/firestore";
 
 // Your web app's Firebase configuration (reads from .env via Vite, with watchparty-1f7d1 fallbacks)
 const firebaseConfig = {
@@ -33,6 +42,20 @@ export const app = initializeApp(firebaseConfig);
 
 // Initialize Firebase Authentication
 export const auth = getAuth(app);
+
+function initPersistentDb(): Firestore {
+  try {
+    return initializeFirestore(app, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    });
+  } catch {
+    return getFirestore(app);
+  }
+}
+
+export let db: Firestore = initPersistentDb();
 
 export const googleProvider = new GoogleAuthProvider();
 export const appleProvider = new OAuthProvider("apple.com");
@@ -70,8 +93,20 @@ export async function updateUserDisplayName(displayName: string): Promise<void> 
   }
 }
 
+export async function clearLocalFirestoreCache(): Promise<void> {
+  try {
+    await terminate(db);
+    await clearIndexedDbPersistence(db);
+  } catch {
+    // Ignore if another tab currently holds the IndexedDB lock
+  } finally {
+    db = initPersistentDb();
+  }
+}
+
 export async function logout(): Promise<void> {
   await signOut(auth);
+  await clearLocalFirestoreCache();
 }
 
 export function isFirebaseConfigured() {

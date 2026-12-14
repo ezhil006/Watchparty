@@ -1,23 +1,35 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signInWithPopup,
 } from "firebase/auth";
-import { ArrowLeft, Check, Copy, Maximize2, Pause, Play, RotateCcw, RotateCw, Upload } from "lucide-react";
 import AmbientParticleSphere from "@/components/AmbientParticleSphere";
 import BottomNavDock, { type DashboardTab } from "@/components/BottomNavDock";
 import LoginPage from "@/components/LoginPage";
 import TopHeader from "@/components/TopHeader";
-import ConnectionsTab, {
+import { DancingSpinner } from "@/components/ui/DancingSpinner";
+import ChatsTab from "@/components/dashboard/ChatsTab";
+import FullscreenTheatreOverlay from "@/components/dashboard/FullscreenTheatreOverlay";
+import ProfileTab, { type BeforeInstallPromptEvent } from "@/components/dashboard/ProfileTab";
+import TheatreTab, {
   loadRecentSessions,
+  RECENT_SESSIONS_KEY,
   saveRecentSession,
   type RecentSessionEntry,
-} from "@/components/dashboard/ConnectionsTab";
-import HomeTab from "@/components/dashboard/HomeTab";
-import ProfileTab, { type BeforeInstallPromptEvent } from "@/components/dashboard/ProfileTab";
-import { formatTime, useWatchParty } from "@/hooks/useWatchParty";
+} from "@/components/dashboard/TheatreTab";
+import { useWatchParty } from "@/hooks/useWatchParty";
+import {
+  downloadChatBackupJson,
+  flushOutbox,
+  readCachedMessagesCount,
+  sendMessageWithOutbox,
+  subscribeConnections,
+  subscribeMessages,
+  type ChatMessage,
+  type ConnectionDoc,
+} from "@/lib/chatStore";
 import {
   appleProvider,
   auth,
@@ -27,8 +39,10 @@ import {
   mapFirebaseUser,
   type AppUser,
 } from "@/lib/firebase";
+import { clearOutbox, getOutboxCounts } from "@/lib/outboxQueue";
 
 const AUTH_STORAGE_KEY = "syncwatch_user";
+const PENDING_INVITE_KEY = "watchparty_pending_invite";
 
 function readStoredUser(): AppUser | null {
   try {
@@ -41,9 +55,26 @@ function readStoredUser(): AppUser | null {
   }
 }
 
+function readInitialInviteToken(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = (params.get("invite") || "").trim();
+    if (fromUrl) {
+      window.sessionStorage.setItem(PENDING_INVITE_KEY, fromUrl);
+      return fromUrl;
+    }
+    const stored = (window.sessionStorage.getItem(PENDING_INVITE_KEY) || "").trim();
+    return stored || null;
+  } catch {
+    return null;
+  }
+}
+
 interface WatchPartyDashboardProps {
   user: AppUser;
   deferredInstallPrompt: BeforeInstallPromptEvent | null;
+  pendingInviteToken: string | null;
+  onConsumeInviteToken: () => void;
   onDisplayNameUpdated: (name: string) => void;
   onInstallPromptConsumed: () => void;
   onSignOut: () => Promise<void>;
@@ -52,105 +83,268 @@ interface WatchPartyDashboardProps {
 function WatchPartyDashboard({
   user,
   deferredInstallPrompt,
+  pendingInviteToken,
+  onConsumeInviteToken,
   onDisplayNameUpdated,
   onInstallPromptConsumed,
   onSignOut,
 }: WatchPartyDashboardProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [activeTab, setActiveTab] = useState<DashboardTab>("home");
+  const wp = useWatchParty(videoRef);
+
+  const [activeTab, setActiveTab] = useState<DashboardTab>("chats");
   const [recentSessions, setRecentSessions] = useState<RecentSessionEntry[]>(() =>
     loadRecentSessions()
   );
   const [initialRoomCode, setInitialRoomCode] = useState("");
-  const [copiedCode, setCopiedCode] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
 
-  const wp = useWatchParty(videoRef);
+  const [connections, setConnections] = useState<ConnectionDoc[]>([]);
+  const [optimisticConnection, setOptimisticConnection] = useState<ConnectionDoc | null>(null);
+  const [selectedPeerUid, setSelectedPeerUid] = useState<string | null>(null);
+  const [activeMessages, setActiveMessages] = useState<ChatMessage[]>([]);
 
+  const [cachedMessagesCount, setCachedMessagesCount] = useState(0);
+  const [outboxCounts, setOutboxCounts] = useState<{ pending: number; failed: number }>({
+    pending: 0,
+    failed: 0,
+  });
+
+  const [isLaunchingTheatre, setIsLaunchingTheatre] = useState(false);
+  const [theatrePeerUid, setTheatrePeerUid] = useState<string | null>(null);
+  const pendingTheatrePeerRef = useRef<ConnectionDoc | null>(null);
+
+  // Check ?room= deep link into standalone Theatre tab.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = (params.get("room") || "").trim().toUpperCase();
     if (code.length === 6) {
       setInitialRoomCode(code);
+      setActiveTab("theatre");
     }
   }, []);
 
+  // Ensure Chats tab opens when an invite link awaits resolution.
   useEffect(() => {
-    if (wp.session) {
-      setRecentSessions(saveRecentSession(wp.session.code, wp.session.role));
+    if (pendingInviteToken) {
+      setActiveTab("chats");
     }
-  }, [wp.session?.code, wp.session?.role]);
+  }, [pendingInviteToken]);
 
-  const firstName = user.displayName.trim().split(/\s+/)[0] || "Viewer";
+  // Network connectivity listener + automatic outbox flush.
+  useEffect(() => {
+    void flushOutbox(user.uid);
+    const onOnline = () => {
+      setIsOnline(true);
+      void flushOutbox(user.uid);
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [user.uid]);
 
-  const handleCopyCode = async () => {
+  // Subscribe to remembered 1-on-1 connections in Firestore (backed by IndexedDB cache).
+  useEffect(() => {
+    const unsubscribe = subscribeConnections(user.uid, list => {
+      setConnections(list);
+    });
+    return () => unsubscribe();
+  }, [user.uid]);
+
+  const effectiveConnections = useMemo(() => {
+    if (
+      optimisticConnection &&
+      !connections.some(c => c.peerUid === optimisticConnection.peerUid)
+    ) {
+      return [optimisticConnection, ...connections];
+    }
+    return connections;
+  }, [connections, optimisticConnection]);
+
+  const activeChatConnection = useMemo(() => {
+    const targetPeer = wp.session ? theatrePeerUid : selectedPeerUid;
+    if (!targetPeer) return null;
+    return effectiveConnections.find(c => c.peerUid === targetPeer) || null;
+  }, [effectiveConnections, selectedPeerUid, theatrePeerUid, wp.session]);
+
+  // Subscribe to active DM message stream (when viewing a thread or inside Theatre with a friend).
+  useEffect(() => {
+    if (!activeChatConnection) {
+      setActiveMessages([]);
+      return;
+    }
+    const unsubscribe = subscribeMessages(activeChatConnection.chatId, msgs => {
+      setActiveMessages(msgs);
+    });
+    return () => unsubscribe();
+  }, [activeChatConnection?.chatId]);
+
+  // Track IndexedDB storage & outbox counts for ProfileTab.
+  const refreshStorageStats = useCallback(async () => {
+    const [counts, msgCount] = await Promise.all([
+      getOutboxCounts(user.uid),
+      readCachedMessagesCount(user.uid, effectiveConnections),
+    ]);
+    setOutboxCounts(counts);
+    setCachedMessagesCount(msgCount);
+  }, [user.uid, effectiveConnections]);
+
+  useEffect(() => {
+    void refreshStorageStats();
+    const handler = () => {
+      void refreshStorageStats();
+    };
+    window.addEventListener("watchparty-outbox-changed", handler);
+    return () => window.removeEventListener("watchparty-outbox-changed", handler);
+  }, [refreshStorageStats, activeMessages.length, activeTab]);
+
+  // Record recent Theatre rooms and dispatch DM theatre_invite when launched from a chat.
+  useEffect(() => {
     if (!wp.session) return;
-    try {
-      await navigator.clipboard.writeText(wp.session.code);
-      setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 1400);
-    } catch {
-      // ignore clipboard errors
+    setRecentSessions(saveRecentSession(wp.session.code, wp.session.role));
+    setIsLaunchingTheatre(false);
+
+    const peer = pendingTheatrePeerRef.current;
+    if (peer && wp.session.role === "host") {
+      pendingTheatrePeerRef.current = null;
+      void sendMessageWithOutbox({
+        user,
+        peerUid: peer.peerUid,
+        chatId: peer.chatId,
+        type: "theatre_invite",
+        text: "Started a synchronized Theatre room — tap Join Theatre to watch together.",
+        theatreCode: wp.session.code,
+      });
     }
-  };
+  }, [wp.session?.code, wp.session?.role, user]);
 
-  const handleFullscreen = () => {
-    const v = videoRef.current as any;
-    if (!v) return;
-    if (v.requestFullscreen) v.requestFullscreen().catch(() => {});
-    else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
-  };
+  useEffect(() => {
+    if (wp.statusMessage.isError) {
+      setIsLaunchingTheatre(false);
+      pendingTheatrePeerRef.current = null;
+    }
+  }, [wp.statusMessage]);
 
-  const handleRejoinRoom = (code: string) => {
-    setActiveTab("home");
-    wp.joinRoom(code);
-  };
+  const handleSelectPeer = useCallback(
+    (peerUid: string | null, optimisticConn?: ConnectionDoc) => {
+      if (optimisticConn) {
+        setOptimisticConnection(optimisticConn);
+      }
+      setSelectedPeerUid(peerUid);
+    },
+    []
+  );
 
-  const bannerStyles: Record<string, string> = {
-    idle: "border-white/[0.12] bg-deep-slate/70 text-label-slate",
-    hashing: "border-white/[0.12] bg-deep-slate/70 text-label-slate",
-    waiting: "border-warning/45 bg-warning/10 text-warning",
-    mismatch: "border-dark-error/55 bg-dark-error/10 text-dark-error",
-    verified: "border-success/50 bg-success/10 text-success",
-  };
+  const handleLaunchTheatreFromChat = useCallback(
+    (conn: ConnectionDoc) => {
+      pendingTheatrePeerRef.current = conn;
+      setTheatrePeerUid(conn.peerUid);
+      setIsLaunchingTheatre(true);
+      wp.createRoom();
+    },
+    [wp]
+  );
+
+  const handleJoinTheatreCode = useCallback(
+    (code: string) => {
+      if (selectedPeerUid) {
+        setTheatrePeerUid(selectedPeerUid);
+      }
+      wp.joinRoom(code);
+    },
+    [selectedPeerUid, wp]
+  );
+
+  const handleCreateStandaloneTheatre = useCallback(() => {
+    pendingTheatrePeerRef.current = null;
+    setTheatrePeerUid(null);
+    wp.createRoom();
+  }, [wp]);
+
+  const handleJoinStandaloneTheatre = useCallback(
+    (code: string) => {
+      pendingTheatrePeerRef.current = null;
+      setTheatrePeerUid(null);
+      return wp.joinRoom(code);
+    },
+    [wp]
+  );
+
+  const handleLeaveTheatre = useCallback(() => {
+    const returnToPeer = theatrePeerUid;
+    pendingTheatrePeerRef.current = null;
+    setIsLaunchingTheatre(false);
+    wp.leaveRoom();
+    if (returnToPeer) {
+      setSelectedPeerUid(returnToPeer);
+      setActiveTab("chats");
+    }
+    setTheatrePeerUid(null);
+  }, [theatrePeerUid, wp]);
+
+  const totalUnreadCount = useMemo(
+    () => effectiveConnections.reduce((acc, c) => acc + (c.unreadCount || 0), 0),
+    [effectiveConnections]
+  );
 
   return (
     <div className="relative min-h-dvh">
       {!wp.session && <AmbientParticleSphere />}
 
-      <TopHeader
-        user={user}
-        wsConnected={wp.wsConnected}
-        clockSynced={wp.clockSynced}
-        rttMs={wp.rttMs}
-        inRoom={Boolean(wp.session)}
-        onProfileClick={() => setActiveTab("profile")}
-      />
-
       {!wp.session ? (
         <>
-          <main className="relative z-10 px-5 pt-6 pb-28 md:px-8 md:pt-10">
-            {activeTab === "home" && (
-              <HomeTab
-                firstName={firstName}
-                wsConnected={wp.wsConnected}
-                initialJoinCode={initialRoomCode}
-                errorMessage={wp.statusMessage.isError ? wp.statusMessage.text : undefined}
-                onCreateRoom={wp.createRoom}
-                onJoinRoom={wp.joinRoom}
+          <TopHeader
+            user={user}
+            wsConnected={wp.wsConnected}
+            clockSynced={wp.clockSynced}
+            rttMs={wp.rttMs}
+            onProfileClick={() => setActiveTab("profile")}
+          />
+
+          <main className="relative z-10 px-4 pt-5 pb-28 md:px-8 md:pt-8">
+            {activeTab === "chats" && (
+              <ChatsTab
+                user={user}
+                connections={effectiveConnections}
+                selectedPeerUid={selectedPeerUid}
+                activeMessages={activeMessages}
+                isOnline={isOnline}
+                isLaunchingTheatre={isLaunchingTheatre}
+                activeRoomCode={wp.session?.code || null}
+                pendingInviteToken={pendingInviteToken}
+                onSelectPeer={handleSelectPeer}
+                onConsumeInviteToken={onConsumeInviteToken}
+                onLaunchTheatre={handleLaunchTheatreFromChat}
+                onJoinTheatreCode={handleJoinTheatreCode}
               />
             )}
 
-            {activeTab === "connections" && (
-              <ConnectionsTab
+            {activeTab === "theatre" && (
+              <TheatreTab
+                initialJoinCode={initialRoomCode}
                 wsConnected={wp.wsConnected}
                 clockSynced={wp.clockSynced}
+                isRoomPending={wp.isRoomPending}
+                errorMessage={wp.statusMessage.isError ? wp.statusMessage.text : undefined}
                 rttMs={wp.rttMs}
                 offsetMs={wp.offsetMs}
                 session={wp.session}
                 roomState={wp.roomState}
                 verifyStatus={wp.verifyStatus}
                 recentSessions={recentSessions}
-                onRejoinRoom={handleRejoinRoom}
+                onClearError={() => {
+                  /* error clears naturally on next action */
+                }}
+                onCreateRoom={handleCreateStandaloneTheatre}
+                onJoinRoom={handleJoinStandaloneTheatre}
               />
             )}
 
@@ -158,6 +352,10 @@ function WatchPartyDashboard({
               <ProfileTab
                 user={user}
                 deferredInstallPrompt={deferredInstallPrompt}
+                cachedMessagesCount={cachedMessagesCount}
+                outboxCounts={outboxCounts}
+                isOnline={isOnline}
+                onDownloadBackup={() => downloadChatBackupJson(user.uid, effectiveConnections)}
                 onDisplayNameUpdated={onDisplayNameUpdated}
                 onInstallPromptConsumed={onInstallPromptConsumed}
                 onSignOut={onSignOut}
@@ -165,209 +363,23 @@ function WatchPartyDashboard({
             )}
           </main>
 
-          <BottomNavDock activeTab={activeTab} onSelectTab={setActiveTab} />
+          <BottomNavDock
+            activeTab={activeTab}
+            unreadCount={totalUnreadCount}
+            onSelectTab={setActiveTab}
+          />
         </>
       ) : (
-        <main id="room" className="relative z-10 mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-5 md:px-8 md:py-7">
-          {/* Active Room Top Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <button
-              id="leaveBtn"
-              type="button"
-              onClick={wp.leaveRoom}
-              className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-full border border-white/[0.14] bg-white/[0.06] px-4 py-1.5 text-xs font-medium text-heading-ink backdrop-blur-xl transition hover:border-white/25 hover:bg-white/[0.12]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Back to Dashboard</span>
-            </button>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="inline-flex items-center gap-2 rounded-xl border border-white/[0.12] bg-deep-slate/80 px-3 py-1.5 text-xs text-label-slate">
-                <span>Room</span>
-                <b
-                  id="roomCode"
-                  className="font-mono text-sm font-semibold tracking-[0.16em] text-cyan-glow"
-                >
-                  {wp.session.code}
-                </b>
-              </span>
-              <span id="peopleBadge" className="text-xs text-label-slate">
-                {wp.roomState?.reconnectingRole
-                  ? `${wp.roomState.connectedCount} / ${wp.roomState.maxDevices} connected · Friend reconnecting`
-                  : `${wp.roomState?.connectedCount ?? 1} / ${wp.roomState?.maxDevices ?? 2} connected`}
-              </span>
-              <button
-                id="copyBtn"
-                type="button"
-                onClick={handleCopyCode}
-                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.05] px-3 py-1 text-xs font-medium text-heading-ink transition hover:bg-white/[0.1]"
-              >
-                {copiedCode ? (
-                  <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span>{copiedCode ? "Copied!" : "Copy code"}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Local File Picker & SHA-256 Verification Card */}
-          <section className="rounded-xl border border-white/[0.12] bg-white/[0.04] p-4 shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-2xl md:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <label
-                htmlFor="fileInput"
-                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] px-4 py-2 text-sm font-medium text-heading-ink transition hover:border-indigo-glow/50 hover:bg-white/[0.14]"
-              >
-                <Upload className="h-4 w-4 text-cyan-glow" aria-hidden="true" />
-                <span>Choose video file</span>
-              </label>
-              <input
-                id="fileInput"
-                type="file"
-                accept="video/*,video/mp4,video/webm"
-                onChange={e => wp.selectFile(e.target.files?.[0] ?? null)}
-                className="sr-only"
-              />
-              <span id="fileName" className="min-w-[160px] flex-1 truncate text-sm text-label-slate">
-                {wp.fileName}
-              </span>
-            </div>
-
-            {wp.showProgress && (
-              <div id="hashProgressWrap" className="mt-3.5">
-                <div className="mb-1.5 flex justify-between text-xs tabular-nums text-label-slate">
-                  <span id="hashLabel">{wp.hashLabel}</span>
-                  <span id="hashPercent" className="font-mono">
-                    {wp.hashPercent}%
-                  </span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full border border-white/[0.1] bg-obsidian-base">
-                  <div
-                    id="hashBar"
-                    style={{ width: `${wp.hashPercent}%` }}
-                    className="h-full bg-gradient-to-r from-indigo-glow to-cyan-glow transition-[width] duration-150"
-                  />
-                </div>
-              </div>
-            )}
-
-            <div
-              id="verifyBanner"
-              role="status"
-              aria-live="polite"
-              className={`mt-3.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium ${bannerStyles[wp.verifyStatus]}`}
-            >
-              {wp.verifyText}
-            </div>
-          </section>
-
-          {/* Synchronized Player Card */}
-          <section className="rounded-xl border border-white/[0.12] bg-white/[0.04] p-3.5 shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-2xl md:p-4">
-            <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
-              <video
-                ref={videoRef}
-                id="video"
-                playsInline
-                preload="auto"
-                onLoadedMetadata={wp.onVideoLoadedMetadata}
-                onError={wp.onVideoError}
-                className="block h-full w-full bg-black object-contain"
-              />
-              {wp.showTapOverlay && (
-                <div
-                  id="tapPlayOverlay"
-                  className="absolute inset-0 flex items-center justify-center bg-obsidian-base/80 backdrop-blur-sm"
-                >
-                  <button
-                    id="tapPlayBtn"
-                    type="button"
-                    onClick={wp.unlockTapPlay}
-                    className="min-h-[44px] cursor-pointer rounded-xl bg-light-primary px-5 py-2.5 text-sm font-medium text-heading-ink shadow-lg hover:bg-indigo-glow"
-                  >
-                    Tap to unlock playback
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="mt-3">
-              <input
-                id="seek"
-                type="range"
-                min={0}
-                max={wp.duration || 0}
-                step={0.1}
-                value={wp.currentTime}
-                disabled={!wp.controlsUnlocked}
-                aria-label="Seek position"
-                onInput={e => wp.setDraggingSeek(true, Number((e.target as HTMLInputElement).value))}
-                onChange={e => wp.seekTo(Number(e.target.value))}
-                className="h-7 w-full cursor-pointer accent-indigo-glow disabled:cursor-not-allowed disabled:opacity-40"
-              />
-            </div>
-
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-                <button
-                  id="backBtn"
-                  type="button"
-                  disabled={!wp.controlsUnlocked}
-                  onClick={() => wp.seekBy(-10)}
-                  className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-deep-slate/80 px-4 py-2 text-sm font-medium text-heading-ink transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40 sm:flex-none"
-                >
-                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                  <span>-10s</span>
-                </button>
-                <button
-                  id="playBtn"
-                  type="button"
-                  disabled={!wp.controlsUnlocked}
-                  onClick={wp.togglePlay}
-                  className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-light-primary px-5 py-2 text-sm font-medium text-heading-ink transition hover:bg-indigo-glow disabled:cursor-not-allowed disabled:opacity-40 sm:flex-none"
-                >
-                  {wp.isPlaying ? (
-                    <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
-                  ) : (
-                    <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                  )}
-                  <span>{wp.isPlaying ? "Pause" : "Play"}</span>
-                </button>
-                <button
-                  id="fwdBtn"
-                  type="button"
-                  disabled={!wp.controlsUnlocked}
-                  onClick={() => wp.seekBy(10)}
-                  className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-deep-slate/80 px-4 py-2 text-sm font-medium text-heading-ink transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40 sm:flex-none"
-                >
-                  <RotateCw className="h-4 w-4" aria-hidden="true" />
-                  <span>+10s</span>
-                </button>
-                <button
-                  id="fullBtn"
-                  type="button"
-                  onClick={handleFullscreen}
-                  className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-deep-slate/80 px-4 py-2 text-sm font-medium text-heading-ink transition hover:bg-white/[0.1] sm:flex-none"
-                >
-                  <Maximize2 className="h-4 w-4" aria-hidden="true" />
-                  <span>Full screen</span>
-                </button>
-              </div>
-              <span id="timeDisplay" className="font-mono text-xs tabular-nums text-label-slate sm:text-sm">
-                {formatTime(wp.currentTime)} / {formatTime(wp.duration)}
-              </span>
-            </div>
-          </section>
-
-          <p
-            id="roomStatus"
-            role="status"
-            aria-live="polite"
-            className={`min-h-[1.3em] text-sm ${wp.statusMessage.isError ? "text-dark-error" : "text-label-slate"}`}
-          >
-            {wp.statusMessage.text}
-          </p>
-        </main>
+        <FullscreenTheatreOverlay
+          user={user}
+          videoRef={videoRef}
+          wp={wp}
+          activeConnection={activeChatConnection}
+          activeMessages={activeMessages}
+          isOnline={isOnline}
+          onLeaveTheatre={handleLeaveTheatre}
+          onJoinTheatreCode={handleJoinTheatreCode}
+        />
       )}
     </div>
   );
@@ -380,6 +392,9 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState("");
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<BeforeInstallPromptEvent | null>(
     null
+  );
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() =>
+    readInitialInviteToken()
   );
 
   useEffect(() => {
@@ -399,6 +414,20 @@ export default function App() {
     });
     return () => unsubscribe();
   }, [firebaseReady]);
+
+  const handleConsumeInviteToken = useCallback(() => {
+    setPendingInviteToken(null);
+    try {
+      window.sessionStorage.removeItem(PENDING_INVITE_KEY);
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("invite")) {
+        url.searchParams.delete("invite");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, []);
 
   const handleEmailAuth = async (mode: "signin" | "signup", email: string, password: string) => {
     const trimmed = email.trim();
@@ -473,13 +502,15 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
-    if (firebaseReady) {
-      await logout().catch(() => {});
-    }
+    await clearOutbox();
     try {
       window.localStorage.removeItem(AUTH_STORAGE_KEY);
+      window.localStorage.removeItem(RECENT_SESSIONS_KEY);
     } catch {
       // ignore
+    }
+    if (firebaseReady) {
+      await logout().catch(() => {});
     }
     setUser(null);
   };
@@ -501,8 +532,9 @@ export default function App() {
 
   if (authLoading) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-obsidian-base text-sm text-label-slate">
-        Checking session...
+      <main className="relative isolate flex min-h-screen items-center justify-center bg-obsidian-base p-4">
+        <AmbientParticleSphere />
+        <DancingSpinner size="lg" label="Checking session..." className="relative z-10" />
       </main>
     );
   }
@@ -523,6 +555,8 @@ export default function App() {
     <WatchPartyDashboard
       user={user}
       deferredInstallPrompt={deferredInstallPrompt}
+      pendingInviteToken={pendingInviteToken}
+      onConsumeInviteToken={handleConsumeInviteToken}
       onDisplayNameUpdated={handleDisplayNameUpdated}
       onInstallPromptConsumed={() => setDeferredInstallPrompt(null)}
       onSignOut={handleSignOut}

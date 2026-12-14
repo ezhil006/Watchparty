@@ -18,7 +18,9 @@
   --font-display: "Outfit", sans-serif;
   --font-headline: "Outfit", sans-serif;
   --font-body: "Geist", sans-serif;
+  --font-label: "Geist", sans-serif;
   --font-mono: "Geist Mono", monospace;
+  --text-label-sm: 0.75rem;
 
   /* Easings */
   --ease-state-change: cubic-bezier(0.2, 0, 0, 1);
