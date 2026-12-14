@@ -3,7 +3,6 @@ import {
   deleteField,
   doc,
   getDoc,
-  getDocFromServer,
   getDocs,
   getDocsFromCache,
   increment,
@@ -12,12 +11,12 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  Timestamp,
   updateDoc,
   writeBatch,
+  type Timestamp,
   type Unsubscribe,
 } from "firebase/firestore";
-import { db, type AppUser } from "@/lib/firebase";
+import { auth, db, FIREBASE_PROJECT_ID, type AppUser } from "@/lib/firebase";
 import {
   enqueueOutboxItem,
   getOutboxItems,
@@ -103,10 +102,6 @@ function generateInviteToken(): string {
   return Array.from(bytes, b => alphabet[b % alphabet.length]).join("");
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => window.setTimeout(resolve, ms));
-}
-
 async function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
   let timerId: number | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -119,110 +114,188 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: s
   }
 }
 
+function getFirestoreRestInvitesBase(): string {
+  return `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/invites`;
+}
+
+type FirestoreRestValue = {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  timestampValue?: string;
+  nullValue?: null;
+};
+
+function readRestString(field?: FirestoreRestValue): string | null {
+  if (!field || "nullValue" in field) return null;
+  return typeof field.stringValue === "string" ? field.stringValue : null;
+}
+
+function readRestMillis(field?: FirestoreRestValue): number | null {
+  if (!field || "nullValue" in field) return null;
+  if (field.integerValue !== undefined) {
+    const parsed = Number(field.integerValue);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof field.doubleValue === "number" && Number.isFinite(field.doubleValue)) {
+    return field.doubleValue;
+  }
+  if (typeof field.timestampValue === "string") {
+    const parsed = Date.parse(field.timestampValue);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 export interface CreatedInviteResult {
   token: string;
   url: string;
   inviteUrl: string;
-  syncPromise: Promise<void>;
 }
 
-export function createInviteLink(
-  user: AppUser,
-  onSyncWarning?: (message: string) => void
-): CreatedInviteResult {
+export async function createInviteLink(user: AppUser): Promise<CreatedInviteResult> {
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error("Sign in with Firebase Auth first before creating an invite link.");
+  }
+
   const token = generateInviteToken();
   const now = Date.now();
+  const expiresAt = now + INVITE_TTL_MS;
   const inviteUrl = `${window.location.origin}/?invite=${token}`;
 
-  // Fire-and-forget write: Firestore persistent local cache + auto long-polling complete sync asynchronously.
-  const syncPromise = setDoc(doc(db, "invites", token), {
-    token,
-    creatorUid: user.uid,
-    creatorName: user.displayName,
-    creatorPhoto: user.photoURL || null,
-    status: "pending",
-    createdAt: serverTimestamp(),
-    expiresAt: Timestamp.fromMillis(now + INVITE_TTL_MS),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${getFirestoreRestInvitesBase()}?documentId=${encodeURIComponent(token)}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        fields: {
+          token: { stringValue: token },
+          creatorUid: { stringValue: user.uid },
+          creatorName: { stringValue: user.displayName },
+          creatorPhoto: user.photoURL
+            ? { stringValue: user.photoURL }
+            : { nullValue: null },
+          status: { stringValue: "pending" },
+          createdAtMs: { integerValue: String(now) },
+          expiresAt: { integerValue: String(expiresAt) },
+        },
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err: any) {
+    if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+      throw new Error("Timed out saving invite to Firestore. Check your connection and try again.");
+    }
+    throw new Error(err?.message || "Network error creating invite link.");
+  }
 
-  syncPromise.catch((err: any) => {
-    const code = String(err?.code || "");
-    console.warn("[Watchparty] Invite background Firestore sync warning:", code || err);
-    if (code === "permission-denied") {
-      onSyncWarning?.(
-        "Invite link shown below, but Firestore rejected the write (permission-denied). Publish firestore.rules in Firebase Console → Firestore Database → Rules."
-      );
-    } else if (code === "not-found") {
-      onSyncWarning?.(
-        "Invite link shown below, but Cloud Firestore database was not found for watchparty-1f7d1."
+  if (!res.ok) {
+    let errMsg = "";
+    try {
+      const errBody = await res.json();
+      errMsg = errBody?.error?.message || "";
+    } catch {
+      // ignore parse failure
+    }
+    if (res.status === 403) {
+      throw new Error(
+        "Firestore permission denied. Publish firestore.rules in Firebase Console → Firestore Database → Rules."
       );
     }
-  });
+    if (res.status === 404) {
+      throw new Error(
+        `Cloud Firestore database not found for ${FIREBASE_PROJECT_ID}. Enable Firestore Database in Firebase Console.`
+      );
+    }
+    throw new Error(errMsg || `Failed to save invite (HTTP ${res.status}).`);
+  }
 
   return {
     token,
     url: inviteUrl,
     inviteUrl,
-    syncPromise,
   };
 }
 
-export async function fetchInviteByToken(token: string) {
-  const ref = doc(db, "invites", token);
-
-  const readOnceFromServer = async () => {
-    try {
-      return await withTimeout(
-        getDocFromServer(ref),
-        8000,
-        "Timed out reaching Firestore to verify invite. Check your connection and try again."
-      );
-    } catch (err: any) {
-      const code = String(err?.code || "");
-      if (code === "permission-denied") {
-        throw new Error(
-          "Permission denied reading invite. Verify firestore.rules are published in Firebase Console."
-        );
-      }
-      if (code === "unavailable" || code === "failed-precondition") {
-        return await withTimeout(
-          getDoc(ref),
-          8000,
-          "Unable to reach Firestore server. Check your internet connection and try again."
-        );
-      }
-      throw err;
-    }
-  };
-
-  let snap = await readOnceFromServer();
-  if (!snap.exists()) {
-    // Sender's background write may still be in flight; wait 1500ms and retry once from server.
-    await delay(1500);
-    snap = await readOnceFromServer();
+export async function fetchInviteByToken(token: string): Promise<InviteDoc | null> {
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error("Sign in with Firebase Auth first to inspect this invite link.");
   }
-  return snap;
-}
 
-export async function resolveInviteToken(token: string, currentUid: string): Promise<InviteResolution> {
-  const snap = await fetchInviteByToken(token);
-  if (!snap.exists()) return { state: "not_found" };
+  let res: Response;
+  try {
+    res = await fetch(`${getFirestoreRestInvitesBase()}/${encodeURIComponent(token)}`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err: any) {
+    if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+      throw new Error("Timed out reaching Firestore to verify invite. Check your connection and try again.");
+    }
+    throw new Error(err?.message || "Unable to reach Firestore server. Check your internet connection.");
+  }
 
-  const raw = snap.data();
-  const createdAt = toMillis(raw.createdAt);
-  const expiresAt = raw.expiresAt ? toMillis(raw.expiresAt) : createdAt + INVITE_TTL_MS;
+  if (res.status === 404) {
+    return null;
+  }
 
-  const invite: InviteDoc = {
-    token: raw.token || token,
-    creatorUid: raw.creatorUid,
-    creatorName: raw.creatorName || "Friend",
-    creatorPhoto: raw.creatorPhoto || null,
-    status: raw.status || "pending",
-    acceptedByUid: raw.acceptedByUid,
-    declinedByUid: raw.declinedByUid,
+  if (!res.ok) {
+    if (res.status === 403) {
+      throw new Error(
+        "Permission denied reading invite. Verify firestore.rules are published in Firebase Console."
+      );
+    }
+    let errMsg = "";
+    try {
+      const errBody = await res.json();
+      errMsg = errBody?.error?.message || "";
+    } catch {
+      // ignore
+    }
+    throw new Error(errMsg || `Failed to verify invite (HTTP ${res.status}).`);
+  }
+
+  const data = (await res.json()) as { fields?: Record<string, FirestoreRestValue> };
+  const fields = data.fields;
+  if (!fields) return null;
+
+  const creatorUid = readRestString(fields.creatorUid);
+  if (!creatorUid) return null;
+
+  const createdAt =
+    readRestMillis(fields.createdAtMs) ??
+    readRestMillis(fields.createdAt) ??
+    Date.now();
+  const expiresAt = readRestMillis(fields.expiresAt) ?? createdAt + INVITE_TTL_MS;
+  const rawStatus = readRestString(fields.status);
+  const status: InviteDoc["status"] =
+    rawStatus === "accepted" || rawStatus === "declined" ? rawStatus : "pending";
+
+  return {
+    token: readRestString(fields.token) || token,
+    creatorUid,
+    creatorName: readRestString(fields.creatorName) || "Friend",
+    creatorPhoto: readRestString(fields.creatorPhoto),
+    status,
+    acceptedByUid: readRestString(fields.acceptedByUid) || undefined,
+    declinedByUid: readRestString(fields.declinedByUid) || undefined,
     createdAt,
     expiresAt,
   };
+}
+
+export async function resolveInviteToken(token: string, currentUid: string): Promise<InviteResolution> {
+  const invite = await fetchInviteByToken(token);
+  if (!invite) return { state: "not_found" };
 
   if (invite.status === "accepted") {
     if (invite.creatorUid === currentUid && invite.acceptedByUid) {

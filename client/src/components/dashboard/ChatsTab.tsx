@@ -181,24 +181,20 @@ export default function ChatsTab({
 
   const handleInviteFriend = async () => {
     setInviteCreateError(null);
+    if (!isOnline) {
+      setInviteCreateError("Connect to the internet to create a verified shareable invite link.");
+      return;
+    }
     setCreatingInvite(true);
     try {
-      const { inviteUrl, syncPromise } = createInviteLink(user, syncWarning => {
-        setInviteCreateError(syncWarning);
-      });
+      const { inviteUrl } = await createInviteLink(user);
       setGeneratedInviteUrl(inviteUrl);
-      setInviteSyncStatus(isOnline ? "syncing" : "queued");
+      setInviteSyncStatus("synced");
       setCopiedBannerLink(false);
-
-      syncPromise
-        .then(() => {
-          setInviteSyncStatus("synced");
-        })
-        .catch(() => {
-          setInviteSyncStatus("queued");
-        });
-
       await copyInviteUrlToClipboard(inviteUrl);
+    } catch (err: any) {
+      setGeneratedInviteUrl(null);
+      setInviteCreateError(err?.message || "Failed to create invite link.");
     } finally {
       setCreatingInvite(false);
     }
